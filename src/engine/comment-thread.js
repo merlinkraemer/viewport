@@ -243,12 +243,20 @@ export function createCommentThread(store, { onClose } = {}) {
     const add = () => {
       const text = composer.value.trim();
       if (!text) return;
+      const boardId = artboardId;
+      const boardAnchor = anchor;
+      composer.value = '';
+      setDraft(boardId, '');
+      composer.blur();
+      if (!isPhone()) close();
       run(async () => {
-        await store.add(artboardId, text);
-        composer.value = '';
-        setDraft(artboardId, '');
-        composer.blur();
-        if (!isPhone()) close();
+        try {
+          await store.add(boardId, text);
+        } catch (err) {
+          setDraft(boardId, text);
+          if (artboardId !== boardId) open(boardId, boardAnchor);
+          throw err;
+        }
       });
     };
     if (!isPhone()) submitOnEnter(composer, add);

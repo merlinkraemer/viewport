@@ -16,6 +16,7 @@ async function request(endpoint, method, body) {
 
 export function createCommentsStore({ onChange }) {
   let data = {};
+  let pendingAdds = [];
   let available = false;
   let error = null;
 
@@ -39,8 +40,27 @@ export function createCommentsStore({ onChange }) {
     }
   }
 
-  function list(key) {
+  async function add(key, text) {
+    const pending = { key, comment: { id: `pending-${Date.now()}`, text, at: new Date().toISOString(), resolved: false } };
+    pendingAdds.push(pending);
+    onChange();
+    try {
+      const saved = await request(COMMENTS_ENDPOINT, 'POST', { artboardId: key, text });
+      if (!savedList(key).some((c) => c.id === saved.id)) data = { ...data, [key]: [...savedList(key), saved] };
+      load();
+    } finally {
+      pendingAdds = pendingAdds.filter((p) => p !== pending);
+      onChange();
+    }
+  }
+
+  function savedList(key) {
     return Array.isArray(data[key]) ? data[key] : [];
+  }
+
+  function list(key) {
+    const waiting = pendingAdds.filter((p) => p.key === key).map((p) => p.comment);
+    return waiting.length ? [...savedList(key), ...waiting] : savedList(key);
   }
 
   import.meta.hot?.on('viewport:comments', load);
@@ -52,7 +72,7 @@ export function createCommentsStore({ onChange }) {
     openCount: (key) => list(key).filter((comment) => !comment.resolved).length,
     isAvailable: () => available,
     error: () => error,
-    add: (key, text) => write(COMMENTS_ENDPOINT, 'POST', { artboardId: key, text }),
+    add,
     update: (key, id, patch) => write(COMMENTS_ENDPOINT, 'PATCH', { artboardId: key, id, ...patch }),
   };
 }
