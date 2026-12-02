@@ -3,8 +3,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 export const COMMENTS_ROUTE = '/__viewport/comments';
-const MAX_BODY_BYTES = 64 * 1024;
+export const COMMENT_IMAGES_DIR = 'comment-images';
+const COMMENT_IMAGES_ROUTE = `/__viewport/${COMMENT_IMAGES_DIR}/`;
+const MAX_BODY_BYTES = 24 * 1024 * 1024;
 const MAX_TEXT_LENGTH = 10000;
+export const MAX_COMMENT_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+const IMAGE_FILE = /^[a-z0-9-]+\.(png|jpg|webp|gif)$/;
+const CONTENT_TYPES = Object.fromEntries(Object.entries(IMAGE_TYPES).map(([type, ext]) => [ext, type]));
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -72,9 +79,9 @@ function requireArtboardId(body) {
   return body.artboardId;
 }
 
-function requireText(value) {
+function requireText(value, { allowEmpty = false } = {}) {
   const text = typeof value === 'string' ? value.trim() : '';
-  if (!text) throw new HttpError(400, 'text is required');
+  if (!text && !allowEmpty) throw new HttpError(400, 'text is required');
   if (text.length > MAX_TEXT_LENGTH) throw new HttpError(400, `text is longer than ${MAX_TEXT_LENGTH} characters`);
   return text;
 }
@@ -88,9 +95,16 @@ function optionalAuthor(value) {
   return by ? { by } : {};
 }
 
+function savedImagePaths(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry) => typeof entry === 'string' && IMAGE_FILE.test(path.basename(entry))).map((entry) => `${COMMENT_IMAGES_DIR}/${path.basename(entry)}`);
+}
+
 export function addComment(data, body) {
   const artboardId = requireArtboardId(body);
-  const comment = { id: createCommentId(), text: requireText(body.text), at: new Date().toISOString(), resolved: false, ...optionalAuthor(body.by) };
+  const images = savedImagePaths(body.images);
+  const text = requireText(body.text, { allowEmpty: images.length > 0 });
+  const comment = { id: createCommentId(), text, at: new Date().toISOString(), resolved: false, ...(images.length ? { images } : {}), ...optionalAuthor(body.by) };
   data[artboardId] = [...(Array.isArray(data[artboardId]) ? data[artboardId] : []), comment];
   return comment;
 }
@@ -104,6 +118,47 @@ export function updateComment(data, body) {
   return comment;
 }
 
+function decodeImage(dataUrl) {
+  const match = typeof dataUrl === 'string' ? /^data:(image\/[a-z+.-]+);base64,(.+)$/s.exec(dataUrl) : null;
+  if (!match) throw new HttpError(400, 'images must be base64 data URLs');
+  const ext = IMAGE_TYPES[match[1]];
+  if (!ext) throw new HttpError(415, `Unsupported image type ${match[1]} (use PNG, JPEG, WebP or GIF)`);
+  const bytes = Buffer.from(match[2], 'base64');
+  if (bytes.length > MAX_IMAGE_BYTES) throw new HttpError(413, `Image is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+  return { ext, bytes };
+}
+
+async function saveImages(imagesDir, dataUrls) {
+  if (dataUrls === undefined) return [];
+  if (!Array.isArray(dataUrls)) throw new HttpError(400, 'images must be an array');
+  if (dataUrls.length > MAX_COMMENT_IMAGES) throw new HttpError(400, `Up to ${MAX_COMMENT_IMAGES} images per comment`);
+  const decoded = dataUrls.map(decodeImage);
+  await fs.mkdir(imagesDir, { recursive: true });
+  const names = [];
+  for (const { ext, bytes } of decoded) {
+    const name = `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.${ext}`;
+    await fs.writeFile(path.join(imagesDir, name), bytes);
+    names.push(name);
+  }
+  return names;
+}
+
+async function sendImage(imagesDir, route, res) {
+  const name = decodeURIComponent(route.slice(route.indexOf(COMMENT_IMAGES_ROUTE) + COMMENT_IMAGES_ROUTE.length));
+  if (!IMAGE_FILE.test(name)) throw new HttpError(404, 'No such image');
+  let bytes;
+  try {
+    bytes = await fs.readFile(path.join(imagesDir, name));
+  } catch (err) {
+    if (err.code === 'ENOENT') throw new HttpError(404, 'No such image');
+    throw err;
+  }
+  res.statusCode = 200;
+  res.setHeader('Content-Type', CONTENT_TYPES[path.extname(name).slice(1)]);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.end(bytes);
+}
+
 function sendJson(res, status, payload) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json');
@@ -112,6 +167,7 @@ function sendJson(res, status, payload) {
 }
 
 export function createCommentsMiddleware(commentsPath) {
+  const imagesDir = path.join(path.dirname(commentsPath), COMMENT_IMAGES_DIR);
   let queue = Promise.resolve();
   const serialized = (task) => {
     const run = queue.then(task, task);
@@ -126,6 +182,11 @@ export function createCommentsMiddleware(commentsPath) {
     }
     if (req.method !== 'POST' && req.method !== 'PATCH') throw new HttpError(405, 'Use GET, POST or PATCH');
     const body = await readBody(req);
+    if (req.method === 'POST') {
+      requireArtboardId(body);
+      body.images = await saveImages(imagesDir, body.images);
+    }
+    else delete body.images;
     const comment = await serialized(async () => {
       const data = await readJsonObject(commentsPath);
       const changed = req.method === 'POST' ? addComment(data, body) : updateComment(data, body);
@@ -137,6 +198,14 @@ export function createCommentsMiddleware(commentsPath) {
 
   return async (req, res, next) => {
     const route = (req.url || '').split('?')[0];
+    if (route.includes(COMMENT_IMAGES_ROUTE) && req.method === 'GET') {
+      try {
+        await sendImage(imagesDir, route, res);
+      } catch (err) {
+        sendJson(res, err.status || 500, { error: err.message });
+      }
+      return;
+    }
     if (!route.endsWith(COMMENTS_ROUTE)) {
       next();
       return;

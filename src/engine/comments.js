@@ -40,12 +40,12 @@ export function createCommentsStore({ onChange }) {
     }
   }
 
-  async function add(key, text) {
-    const pending = { key, comment: { id: `pending-${Date.now()}`, text, at: new Date().toISOString(), resolved: false } };
+  async function add(key, text, images = []) {
+    const pending = { key, comment: { id: `pending-${Date.now()}`, text, at: new Date().toISOString(), resolved: false, ...(images.length ? { images } : {}) } };
     pendingAdds.push(pending);
     onChange();
     try {
-      const saved = await request(COMMENTS_ENDPOINT, 'POST', { artboardId: key, text });
+      const saved = await request(COMMENTS_ENDPOINT, 'POST', { artboardId: key, text, ...(images.length ? { images } : {}) });
       if (!savedList(key).some((c) => c.id === saved.id)) data = { ...data, [key]: [...savedList(key), saved] };
       load();
     } finally {
