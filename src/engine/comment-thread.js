@@ -1,4 +1,5 @@
 import './comments.css';
+import { MAX_COMMENT_IMAGES, clipboardImages, commentImageUrl, prepareImage } from './comment-images.js';
 import { storageKey } from './config.js';
 import { isPhone } from './phone.js';
 
@@ -41,6 +42,26 @@ function submitOnEnter(textarea, submit) {
   });
 }
 
+function renderImages(images) {
+  const row = document.createElement('div');
+  row.className = 'comment-images';
+  images.forEach((image, index) => {
+    const link = document.createElement('a');
+    link.className = 'comment-image';
+    link.href = commentImageUrl(image);
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.setAttribute('aria-label', `Open image ${index + 1}`);
+    const img = document.createElement('img');
+    img.src = link.href;
+    img.alt = `Image ${index + 1}`;
+    img.loading = 'lazy';
+    link.appendChild(img);
+    row.appendChild(link);
+  });
+  return row;
+}
+
 function loadDrafts() {
   try {
     const parsed = JSON.parse(localStorage.getItem(storageKey('comment-drafts')) || '{}');
@@ -64,7 +85,9 @@ export function createCommentThread(store, { onClose } = {}) {
   let listEl = null;
   let statusEl = null;
   let composer = null;
+  let trayEl = null;
   let addBtn = null;
+  let pendingImages = [];
   let artboardId = null;
   let anchor = null;
   let editing = null;
@@ -143,6 +166,8 @@ export function createCommentThread(store, { onClose } = {}) {
     const text = document.createElement('div');
     text.className = 'comment-text';
     text.textContent = comment.text;
+    text.hidden = !comment.text;
+    const images = Array.isArray(comment.images) && comment.images.length ? [renderImages(comment.images)] : [];
     meta.append(
       button('comment-action', 'Edit', () => {
         editing = { id: comment.id, text: comment.text };
@@ -152,8 +177,41 @@ export function createCommentThread(store, { onClose } = {}) {
         run(() => store.update(artboardId, comment.id, { resolved: !comment.resolved }));
       }),
     );
-    item.append(text, meta);
+    item.append(text, ...images, meta);
     return item;
+  }
+
+  function renderTray() {
+    if (!trayEl) return;
+    trayEl.hidden = !pendingImages.length;
+    trayEl.replaceChildren(...pendingImages.map((image, index) => {
+      const thumb = document.createElement('span');
+      thumb.className = 'comment-pending-image';
+      const img = document.createElement('img');
+      img.src = image;
+      img.alt = `Pasted image ${index + 1}`;
+      const remove = button('comment-pending-remove', '×', () => {
+        pendingImages.splice(index, 1);
+        renderTray();
+      });
+      remove.setAttribute('aria-label', `Remove image ${index + 1}`);
+      thumb.append(img, remove);
+      return thumb;
+    }));
+  }
+
+  async function addPastedImages(files) {
+    const room = MAX_COMMENT_IMAGES - pendingImages.length;
+    errorText = files.length > room ? `Up to ${MAX_COMMENT_IMAGES} images per comment` : '';
+    for (const file of files.slice(0, Math.max(0, room))) {
+      try {
+        pendingImages.push(await prepareImage(file));
+      } catch (err) {
+        errorText = `Image not added: ${err.message}`;
+      }
+    }
+    renderTray();
+    render();
   }
 
   function render() {
@@ -214,6 +272,8 @@ export function createCommentThread(store, { onClose } = {}) {
     anchor = null;
     editing = null;
     errorText = '';
+    pendingImages = [];
+    trayEl = null;
     document.removeEventListener('pointerdown', onOutside, true);
     document.removeEventListener('keydown', onKey);
     window.visualViewport?.removeEventListener('resize', keepAboveKeyboard);
@@ -240,21 +300,37 @@ export function createCommentThread(store, { onClose } = {}) {
     composer.placeholder = isPhone() ? 'Add a comment…' : 'Add a comment… (Enter)';
     composer.value = drafts[artboardId] || '';
     composer.addEventListener('input', () => setDraft(artboardId, composer.value));
+    composer.addEventListener('paste', (event) => {
+      const files = clipboardImages(event.clipboardData);
+      if (!files.length) return;
+      event.preventDefault();
+      addPastedImages(files);
+    });
+    trayEl = document.createElement('div');
+    trayEl.className = 'comment-pending';
+    trayEl.hidden = true;
     const add = () => {
       const text = composer.value.trim();
-      if (!text) return;
+      const images = pendingImages;
+      if (!text && !images.length) return;
       const boardId = artboardId;
       const boardAnchor = anchor;
       composer.value = '';
+      pendingImages = [];
+      renderTray();
       setDraft(boardId, '');
       composer.blur();
       if (!isPhone()) close();
       run(async () => {
         try {
-          await store.add(boardId, text);
+          await store.add(boardId, text, images);
         } catch (err) {
           setDraft(boardId, text);
           if (artboardId !== boardId) open(boardId, boardAnchor);
+          if (artboardId === boardId) {
+            pendingImages = [...images, ...pendingImages].slice(0, MAX_COMMENT_IMAGES);
+            renderTray();
+          }
           throw err;
         }
       });
@@ -266,7 +342,7 @@ export function createCommentThread(store, { onClose } = {}) {
     footer.className = 'comment-composer';
     statusEl = document.createElement('div');
     statusEl.className = 'comment-status';
-    footer.append(composer, statusEl, addBtn);
+    footer.append(trayEl, composer, statusEl, addBtn);
 
     panel.append(header, listEl, footer);
     document.body.appendChild(panel);

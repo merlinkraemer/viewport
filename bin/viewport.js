@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, createServer, normalizePath, preview } from 'vite';
-import { createCommentsMiddleware } from './comments-api.js';
+import { COMMENT_IMAGES_DIR, createCommentsMiddleware } from './comments-api.js';
 import { COMMENTS_READ_STATE, commentsUsage, runComments } from './comments-cli.js';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -343,7 +343,7 @@ function listFiles(dir, skipDirs) {
 
 function contentHash(content, outDir) {
   const files = [
-    ...listFiles(content.viewportDir, [outDir]).filter((file) => file !== commentsPath(content) && path.basename(file) !== COMMENTS_READ_STATE),
+    ...listFiles(content.viewportDir, [outDir, path.join(content.viewportDir, COMMENT_IMAGES_DIR)]).filter((file) => file !== commentsPath(content) && path.basename(file) !== COMMENTS_READ_STATE),
     ...listFiles(path.join(packageRoot, 'src', 'engine'), []),
     ...[content.configPath, path.join(content.projectRoot, 'viewport.vite.js')].filter((file) => file && exists(file)),
   ].sort();

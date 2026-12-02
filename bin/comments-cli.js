@@ -66,18 +66,19 @@ function authorOf(comment) {
   return comment.by || 'user';
 }
 
-function formatComment(comment, { isNew }) {
+function formatComment(comment, { isNew, imageBase }) {
   const marks = [isNew ? 'NEW' : '   ', comment.resolved ? 'resolved' : null].filter(Boolean).join(' ');
   const [first, ...more] = String(comment.text).split('\n');
   const head = `  ${marks.padEnd(12)} ${comment.at}  ${authorOf(comment)}  [${comment.id}]  ${first}`;
-  return [head, ...more.map((line) => `${' '.repeat(16)}${line}`)].join('\n');
+  const images = Array.isArray(comment.images) ? comment.images.map((image) => `image: ${path.join(imageBase, image)}`) : [];
+  return [head, ...[...more, ...images].map((line) => `${' '.repeat(16)}${line}`)].join('\n');
 }
 
 function isUnseen(comment, seen) {
   return comment?.id && !seen.has(comment.id) && authorOf(comment) !== AGENT;
 }
 
-export function renderThreads(data, seen, { all }) {
+export function renderThreads(data, seen, { all, imageBase = '' }) {
   const blocks = [];
   const shown = [];
   for (const [board, list] of Object.entries(data)) {
@@ -86,7 +87,7 @@ export function renderThreads(data, seen, { all }) {
     if (!all && !fresh.length) continue;
     const thread = [...list].sort((a, b) => String(a.at).localeCompare(String(b.at)));
     const freshIds = new Set(fresh.map((comment) => comment.id));
-    blocks.push([`${board}  (${list.length} in thread, ${fresh.length} new)`, ...thread.map((comment) => formatComment(comment, { isNew: freshIds.has(comment.id) }))].join('\n'));
+    blocks.push([`${board}  (${list.length} in thread, ${fresh.length} new)`, ...thread.map((comment) => formatComment(comment, { isNew: freshIds.has(comment.id), imageBase }))].join('\n'));
     shown.push(...fresh.map((comment) => comment.id));
   }
   return { text: blocks.join('\n\n'), shown };
@@ -111,7 +112,7 @@ export async function runComments(content, rest) {
   }
   const data = await readJsonObject(file);
   const seen = readSeen(content.viewportDir);
-  const { text, shown } = renderThreads(data, seen, request);
+  const { text, shown } = renderThreads(data, seen, { ...request, imageBase: content.viewportDir });
   if (text) console.log(text);
   if (request.peek || request.all || !shown.length) return;
   shown.forEach((id) => seen.add(id));
